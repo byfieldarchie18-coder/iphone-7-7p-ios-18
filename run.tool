@@ -50,6 +50,9 @@
 # CommCenter (PORT_LOG 2026-12-11). Verified on the D101: 15.8.8 restored without the SIM, this install, SIM in on 18
 # → 18 pushes the PRI and GRI itself, 4G. No SIM step on 15 needed. (Last resort if a carrier still shows 3G: SIM in
 # on 15.8.8 until 4G, then install.)
+# VoLTE (Intel, PORT_LOG 2026-12-21): bbspoof's D79 carrier-bundle overlay (usr/share/bbspoof/overlay, VOLTE=0 leaves it
+# out) brings IMS up; audiofix.dylib in audiomxd fixes call audio (VoLTE, FaceTime) with the 15 VirtualAudio.plugin
+# and loads the iPhone 7's own call (voice processing) tunings.
 #
 # Install also puts Wi-Fi SSH on the new system volume (dropbear on port 2222, key artifacts/portssh_key) and the
 # iPhone boot logos. Earlier first-boot debug modes (DIAG, UMD_*, MKMIG, MIG_OFF, BBD_OFF, ...) were removed
@@ -1436,6 +1439,32 @@ EOF
 	chmod 755 "$stage/$ld" "$stage/$ld.orig"
 	rm ld_ents.plist
 
+	# Call audio (PORT_LOG 2026-12-21). The 15 VirtualAudio.plugin staged above doesn't know 18 audiomxd's IO buffer
+	# duration property ('bufd': "Error setting kVirtualAudioDevicePropertyBufferDuration with err = 'who?'"), so the
+	# hardware buffer stays at 1024 frames (21.3 ms) instead of 20 ms and avconferenced drops every buffer ("speaker
+	# sample buffer is too small"): VoLTE and FaceTime calls silent both ways. audiofix.dylib (tools/audiofix), loaded only
+	# into audiomxd through an LC_LOAD_WEAK_DYLIB, retries that set as kAudioDevicePropertyBufferFrameSize (960 frames
+	# @ 48 kHz), which the 15 plugin supports. It also gives these boards call tuning: 18's voice processing has no row
+	# for them ("Hardware unknown", Generic VPV3 tuning: quiet, swallowed speech on calls), so audiofix answers the SE 2's
+	# VP hardware type, version 5 and the "d10"/"d11" prefix, and VP loads the phone's own 15 tunings from the
+	# Library/Audio/Tunings/$model_dir/VPV5 folder staged above. Stock audiomxd kept as audiomxd.orig;
+	# /var/mobile/audiofix_off disables it (audiofix_vptype 0 just the tuning part).
+	local audiofix="$artifacts_path/audiofix.dylib" amx=usr/libexec/audiomxd
+	[[ -s "$audiofix" ]] || { user_message 'missing artifacts/audiofix.dylib (build with tools/audiofix/build.sh)'; exit 1 }
+	[[ -f "rootmnt/$amx" ]] || { user_message "no $amx in the 18 root"; exit 1 }
+	mkdir -p "$stage/usr/lib" "$stage/${amx:h}"
+	cp "$audiofix" "$stage/usr/lib/audiofix.dylib"
+	codesign -f -s - "$stage/usr/lib/audiofix.dylib" 2> /dev/null || { user_message 'codesign of audiofix.dylib failed'; exit 1 }
+	chmod 755 "$stage/usr/lib/audiofix.dylib"
+	codesign -d --entitlements :- "rootmnt/$amx" > amx_ents.plist 2> /dev/null
+	python3 -I "$P/tools/locspoof/add_weak_dylib.py" "rootmnt/$amx" "$stage/$amx" /usr/lib/audiofix.dylib > /dev/null \
+		|| { user_message 'audiofix load command for audiomxd failed'; exit 1 }
+	codesign -f -s - -i com.apple.audiomxd --entitlements amx_ents.plist --generate-entitlement-der "$stage/$amx" 2> /dev/null \
+		|| { user_message 'codesign of audiomxd failed'; exit 1 }
+	cp "rootmnt/$amx" "$stage/$amx.orig"
+	chmod 755 "$stage/$amx" "$stage/$amx.orig"
+	rm amx_ents.plist
+
 	hdiutil detach rootmnt -quiet
 	trap - EXIT
 	rmdir rootmnt
@@ -1495,6 +1524,19 @@ function build_cell_overlay
 			local icemsg
 			icemsg="$(python3 -I "$P/tools/bbspoof/ice_carrier_files.py" "$cb15" "$stage" "$cell_bundles")" || { user_message 'staging the iPhone 7 carrier PRI/GRI files failed'; exit 1 }
 			user_message "Intel modem files: $icemsg"
+			# VoLTE (PORT_LOG 2026-12-21, D101 on Vodafone UK: IMS registered, calls stay on 4G). 18's carrier bundles
+			# only have the SE 2's device overrides (overrides_D79), so with the real board CommCenter never enables IMS.
+			# bbspoof reads usr/share/bbspoof/overlay and answers that model to the carrier-bundle lookup, while still
+			# feeding the modem the iPhone 7 PRI/GRI (ice_carrier_files.py adds the D79-named PRI signatures it then
+			# looks up). noawd keeps CommCenter's modem AWD metric configs off. Per phone, /var/mobile/bbspoof_overlay
+			# ("off" or another model) and /var/mobile/bbspoof_awd override these. VOLTE=0 leaves both out.
+			if [[ "$VOLTE" != 0 ]]
+			then
+				print D79 > "$stage/usr/share/bbspoof/overlay"
+				: > "$stage/usr/share/bbspoof/noawd"
+				chmod 644 "$stage/usr/share/bbspoof/overlay" "$stage/usr/share/bbspoof/noawd"
+				user_message 'VoLTE: on (bbspoof overlay D79; VOLTE=0 to leave it out)'
+			fi
 		else
 			user_message 'warning: no iOS 15.8.8 carrier files in deps/15files (run a full install once): Intel LTE needs them'
 		fi

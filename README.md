@@ -53,6 +53,7 @@ Useful options (all listed in the header of `run.tool`):
 | `NO_WATCH=1`    | leave out the Watch app                                    |
 | `NO_JOURNAL=1`  | leave out Journal                                          |
 | `CELL_ONLY=1`   | reinstall just the cellular setup on an installed system   |
+| `VOLTE=0`       | leave VoLTE off on the Intel modem (calls fall back to 3G) |
 | `KC_ONLY=1`     | replace just the kernelcache                               |
 | `SSH_INSTALL=1` | (re)install Wi-Fi SSH (port 2222)                          |
 
@@ -66,13 +67,14 @@ Works:
 - Proximity sensor (screen turns off in calls), charging, Battery Health.
 - Camera (Portrait, 4K60 and 240 fps slo-mo are hidden).
 - Cellular: calls, SMS, mobile data, 4G/LTE on both the Intel and the Qualcomm modem.
+- VoLTE on the Intel modem, with call audio both ways (tested on 18.7.12 on one iPhone 7, A1778, on Vodafone UK; not yet retested on 18.7.13, where the call tunings may not load; other carriers untested).
 - App Store apps.
 - Phone and Wallet (from the iPhone SE 2), Journal, the Watch app (watch faces work).
 - 7 Plus: Control Center layout.
 
 Doesn't work / not tested:
 
-- VoLTE on the Intel modem (calls fall back to 3G).
+- VoLTE on the Qualcomm modem has not been tried.
 - Pairing an Apple Watch has not been tried.
 - GPS has not been tested.
 - Activation has to be done on iOS 15 before the install.
@@ -101,7 +103,8 @@ Doesn't work / not tested:
      - the iPhone 7 camera, audio, thermal and Wi-Fi files from 15.8.8;
      - the carrier bundles;
    - installs the userland fixes, each a small dylib or binary patch in `tools/`:
-     - `bbspoof`: cellular, including the Intel 4G fix;
+     - `bbspoof`: cellular, including the Intel 4G fix and VoLTE (it answers the SE 2's model to the carrier-bundle lookup, so the bundles' IMS settings apply);
+     - `audiofix`: call audio (VoLTE, FaceTime) with the iPhone 7's own audio plugin and call tunings;
      - `camfix`: camera;
      - `ccfix`: 7 Plus Control Center;
      - `dmfix` and `locspoof`: motion and compass;
