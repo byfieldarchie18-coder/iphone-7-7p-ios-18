@@ -97,9 +97,16 @@ static int replace(uint32_t *t, void *repl) {
 // real board ("D101" from hw.model D101AP), as iOS 15 did. libc++ short string: chars, then the size in byte 23.
 struct s24 { char b[24]; };
 static char board[24];
+// VoLTE: /var/mobile/bbspoof_overlay (or the shipped /usr/share/bbspoof/overlay) holding a model such as "D79" makes compatibleHardwareConfigurationString
+// answer that model instead of the real board, so CommCenter applies the carrier bundles' (Apple-signed) device
+// overrides for it: 18's bundles have no D101 section, so with "D101" no override applies, SupportsImsCapability and
+// IMSConfig stay unset and IMS (VoLTE) is never brought up. The donor's own PRI / DER GRI are kept off the ICE16 modem:
+// the PRI lookup always answers the iPhone 7 PRI (h_prifind) and the DER GRI lookup finds nothing (h_grifind).
+static char ovl[8];
 static struct s24 h_chcs(void) {
     struct s24 r; for (int i = 0; i < 24; i++) r.b[i] = 0;
-    int n = 0; while (board[n] && n < 22) { r.b[n] = board[n]; n++; }
+    const char *m = ovl[0] ? ovl : board;
+    int n = 0; while (m[n] && n < 22) { r.b[n] = m[n]; n++; }
     r.b[23] = (char)n;
     return r;
 }
@@ -194,7 +201,7 @@ static int cfstr_is(void *cf, const char *want) {
 }
 static int h_prifind(struct priout *o, void *nk, void *vk, uint64_t type, void *dir, void *fn) {
     int r = o_prifind(o, nk, vk, type, dir, fn);
-    if (r || !cfstr_is(nk, "DerPriFileName")) return r;
+    if (!cfstr_is(nk, "DerPriFileName") || (r && !ovl[0])) return r;
     // bundle folder: the std::string at dir (libc++ short/long layout), symlinks resolved
     const uint8_t *sb = dir; const char *path = (sb[23] & 0x80) ? *(const char **)dir : (const char *)dir;
     if (!path || !path[0]) return r;
@@ -207,7 +214,12 @@ static int h_prifind(struct priout *o, void *nk, void *vk, uint64_t type, void *
     int bl = 0; while (base[bl] && base[bl] != '/') bl++;
     char ours[256]; snprintf(ours, sizeof ours, "/usr/share/bbspoof/pri/%.*s", bl, base);
     char pf[300]; snprintf(pf, sizeof pf, "%s/pri", ours);
-    int fd = open(pf, 0); if (fd < 0) { LOG("CommCenter: PRI: none for %.*s", bl, base); return r; }
+    int fd = open(pf, 0);
+    if (fd < 0 && r && ovl[0]) {   // the donor PRI was found but there is no iPhone 7 one for this bundle: the default one
+        snprintf(ours, sizeof ours, "/usr/share/bbspoof/pri/Default.bundle"); snprintf(pf, sizeof pf, "%s/pri", ours);
+        fd = open(pf, 0);
+    }
+    if (fd < 0) { LOG("CommCenter: PRI: none for %.*s%s", bl, base, r ? " (keeping the bundle's)" : ""); return r; }
     char buf[160]; long got = read(fd, buf, sizeof buf - 1); close(fd);
     if (got <= 0) return r; buf[got] = 0;
     char *nm = buf, *ver = 0; for (char *q = buf; *q; q++) if (*q == '\n') { *q = 0; if (!ver) ver = q + 1; }
@@ -220,7 +232,7 @@ static int h_prifind(struct priout *o, void *nk, void *vk, uint64_t type, void *
     if (*o->ver) rel(*o->ver);
     *o->name = mk(0, nm, 0x08000100); *o->ver = mk(0, ver, 0x08000100);
     assign(o->dir, ours); *o->type = (uint8_t)type;
-    LOG("CommCenter: PRI: %s %s from %s (carrier bundle %.*s had none)", nm, ver, ours, bl, base);
+    LOG("CommCenter: PRI: %s %s from %s (carrier bundle %.*s %s)", nm, ver, ours, bl, base, r ? "had the donor's" : "had none");
     return 1;
 }
 // Intel LTE bands (iOS 18 CommCenter, iPad 18.7.12 build). 18 misreads the ICE16 band capability report: bands up to
@@ -249,6 +261,10 @@ static int patch_nobands18(void) {
 #define CC_GRIPUSH 0x1005ccb1cull
 static int (*o_grifind)(void *, void *, void *, int, int, void *);
 static int h_grifind(void *ctx, void *k1, void *k2, int type, int fmt, void *vec) {
+    if (ovl[0] && fmt == 2) {   // DerGriFileName: the donor's DER GRI is not for the ICE16 modem
+        static int logged; if (!logged++) LOG("CommCenter: GRI: DER lookup skipped (overlay %s)", ovl);
+        return 0;
+    }
     int r = o_grifind(ctx, k1, k2, type, fmt, vec);   // vec: the out struct
     if (r & 1 || type != 4 || fmt != 1) return r;
     char s[200] = {0}; int fd = open("/usr/share/bbspoof/gri", 0); if (fd < 0) return r;
@@ -422,8 +438,29 @@ __attribute__((constructor)) static void init(void) {
     if (!qc) capset(tc, "_ZN12capabilities7updater17getProgrammerTypeEv", 2);
     { int n = 0; while (hw[n] && n < 22) { board[n] = hw[n]; n++; }
       if (n > 2 && board[n - 2] == 'A' && board[n - 1] == 'P') board[n - 2] = 0; }
+    // The switches are read from /var/mobile (per phone, wins) and then /usr/share/bbspoof (shipped by run.tool on Intel).
+    // /var/mobile/bbspoof_overlay holding "off" turns the shipped overlay off; /var/mobile/bbspoof_awd keeps AWD on.
+    { int of = open("/var/mobile/bbspoof_overlay", 0);
+      if (of < 0) of = open("/usr/share/bbspoof/overlay", 0);
+      if (of >= 0) { char t[8] = {0}; read(of, t, sizeof t - 1); close(of);
+        int k = 0; while (k < 7 && ((t[k] >= 'A' && t[k] <= 'Z') || (t[k] >= '0' && t[k] <= '9') || (t[k] >= 'a' && t[k] <= 'z'))) { ovl[k] = t[k]; k++; }
+        ovl[k] = 0;
+        if (!strcmp(ovl, "off")) ovl[0] = 0; } }
+    // Modem AWD metrics off (/var/mobile/bbspoof_noawd or the shipped /usr/share/bbspoof/noawd): with the D79 overlay CommCenter pushes AWD metric
+    // configs (CsiAwdsAddConfigReq, 1337 bytes) the ICE16 firmware chokes on (ping failures, baseband resets).
+    // No AWD baseband component -> "AWDModel disabled"; no multiclient AWD either. Diagnostics only.
+    { int af = open("/var/mobile/bbspoof_noawd", 0), keep = open("/var/mobile/bbspoof_awd", 0);
+      if (keep >= 0) { close(keep); if (af >= 0) close(af); af = -1; }
+      else if (af < 0) af = open("/usr/share/bbspoof/noawd", 0);
+      if (af >= 0) { close(af);
+        int c0 = capget(tc, "_ZN12capabilities2ct23getAWDBasebandComponentEv"), m0 = capget(tc, "_ZN12capabilities5radio22supportsMultiClientAWDEv");
+        capset(tc, "_ZN12capabilities2ct23getAWDBasebandComponentEv", 0);
+        capset(tc, "_ZN12capabilities5radio22supportsMultiClientAWDEv", 0);
+        LOG("%s: AWD off: baseband component %d -> %d, multiclient %d -> %d", getprogname(), c0,
+            capget(tc, "_ZN12capabilities2ct23getAWDBasebandComponentEv"), m0, capget(tc, "_ZN12capabilities5radio22supportsMultiClientAWDEv")); } }
     int hc = replace(dlsym(tc, "_ZN12capabilities2ct37compatibleHardwareConfigurationStringEv"), (void *)h_chcs);
-    LOG("%s: compatibleHardwareConfigurationString -> \"%s\" (%d)", getprogname(), board, hc);
+    LOG("%s: compatibleHardwareConfigurationString -> \"%s\" (%d)%s%s", getprogname(), ovl[0] ? ovl : board, hc,
+        ovl[0] ? " overlay, real board " : "", ovl[0] ? board : "");
     int hp = replace(dlsym(tc, "_ZN12capabilities2ct24supportedPDPContextCountEv"), (void *)h_pdpcount);
     if (hp) LOG("%s: supportedPDPContextCount replace failed %d", getprogname(), hp);
     _dyld_register_func_for_add_image(kcd_added);   // also runs for images already loaded

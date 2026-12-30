@@ -7,6 +7,10 @@
 #   usr/share/bbspoof/pri/<bundle>/   for every 15.8.8 bundle with an overrides_D101_D111 PRI (Default.bundle too: 15
 #                                     uses its PRI for carriers without one): Info.plist, the .der.pri,
 #                                     signatures/overrides_D101_D111.plist, and "pri" = "<file>\n<version>\n"
+#                                     signatures/overrides_D79.plist        the same signatures under the SE 2's name: with
+#                                     bbspoof's VoLTE overlay (D79) CommCenter looks the PRI signature up by the overlay
+#                                     model; without it the modem rejects the PRI (SIGN_REJ_BY_SECURITY) and resets in a
+#                                     loop (PORT_LOG 2026-12-21)
 #   usr/share/bbspoof/gri             "<file>\n<version>\n" from 15.8.8 Default.bundle overrides_D101_D111 (GRIFileName)
 #   System/Library/Carrier Bundles/iPhone/Default.bundle/<gri file>   copied in, and its <file>1/2/3 signatures merged
 #                                     into that bundle's signatures/common.plist (a signature store: the existing
@@ -15,6 +19,7 @@
 import os, plistlib, shutil, sys
 
 MODEL = 'overrides_D101_D111'
+OVERLAY_SIG = 'overrides_D79'   # bbspoof's VoLTE overlay model (usr/share/bbspoof/overlay)
 
 
 def load(p):
@@ -47,6 +52,7 @@ def main():
             shutil.copyfile(os.path.join(b, 'Info.plist'), os.path.join(out, 'Info.plist'))
         shutil.copyfile(os.path.join(b, fn), os.path.join(out, fn))
         shutil.copyfile(sig, os.path.join(out, 'signatures', MODEL + '.plist'))
+        shutil.copyfile(sig, os.path.join(out, 'signatures', OVERLAY_SIG + '.plist'))
         with open(os.path.join(out, 'pri'), 'w') as f:
             f.write(f'{fn}\n{ver}\n')
         n_pri += 1
